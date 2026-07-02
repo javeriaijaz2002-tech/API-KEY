@@ -11,6 +11,12 @@
     "migrate:down": "node-pg-migrate down",
     "test": "jest --runInBand"
   },
+  "jest": {
+    "setupFiles": [
+      "<rootDir>/tests/env.setup.js"
+    ],
+    "testEnvironment": "node"
+  },
   "license": "UNLICENSED",
   "dependencies": {
     "bcryptjs": "^2.4.3",

@@ -25,14 +25,27 @@ There are **two separate credential systems** in play. Do not conflate them:
       `service postgresql start`. Created a dev role/db
       (`safecartkids`/`safecartkids`) — credentials are in `.env` (gitignored)
       and mirrored in `.env.example` with a placeholder-safe example password.
-- [ ] Key generation + hashing module
-- [ ] Rate-limit config per tier (free/developer/production) — tier table
-      committed in `src/config/tiers.js` (2026-07-02); enforcement middleware
-      still pending.
-- [ ] Endpoints: create / revoke / rotate / list keys
-- [ ] Usage tracking middleware (last_used_at, request_count, daily rollups)
-- [ ] Tests for key lifecycle
-- [ ] Final summary + follow-up items
+- [x] Key generation + hashing module — `src/utils/apiKey.js` (2026-07-02).
+      `sck_live_`/`sck_test_` prefixed tokens (24 random bytes, base64url),
+      SHA-256 hashed at rest, non-secret `key_prefix` stored for fast lookup.
+- [x] Rate-limit config per tier (free/developer/production) — tier table in
+      `src/config/tiers.js`; enforcement via `src/middleware/rateLimit.js`
+      in-memory fixed-window limiter, applied to the sample consumer route
+      (2026-07-02).
+- [x] Endpoints: create / revoke / rotate / list keys — `src/routes/keys.routes.js`
+      + `src/controllers/keysController.js` + `src/services/apiKeyService.js`,
+      all scoped to the authenticated account (2026-07-02). Manually verified
+      end-to-end via curl (register/login/create/list/rotate/revoke).
+- [x] Usage tracking middleware — `src/middleware/apiKeyAuth.js` updates
+      `last_used_at`/`request_count` and upserts `api_key_usage_daily` on every
+      authenticated consumer request, fire-and-forget so it never blocks or
+      fails the caller's response (2026-07-02).
+- [x] Tests for key lifecycle — `tests/apiKey.util.test.js` (key
+      generation/hashing) and `tests/keys.integration.test.js` (23 tests:
+      register/login, create/list/revoke/rotate, account scoping, consumer
+      auth via issued key, usage tracking, rate limiting). All passing
+      against a live `safecartkids_test` Postgres database (2026-07-02).
+- [x] Final summary + follow-up items — see bottom of this file (2026-07-02).
 
 ## Key decisions / assumptions (do not re-litigate)
 
@@ -69,3 +82,34 @@ There are **two separate credential systems** in play. Do not conflate them:
 - Distributed (Redis-backed) rate limiting for multi-instance deployments
 - Email verification / password reset flows for accounts
 - Automatic key expiration policies
+
+## Final summary (2026-07-02)
+
+**Endpoints created:**
+- `POST /api/auth/register`, `POST /api/auth/login` — SafeCartKids account
+  auth (email/password), returns a session JWT.
+- `POST /api/keys` — create a key (`name`, `tier`, `environment`), returns the
+  plaintext key exactly once.
+- `GET /api/keys` — list the caller's account's keys (metadata only, never
+  plaintext or hash).
+- `POST /api/keys/:id/revoke` — revoke an active key (404 if already
+  revoked/not owned).
+- `POST /api/keys/:id/rotate` — revoke + reissue in one transaction, new row
+  links back via `rotated_from_id` for audit trail.
+- `GET /api/v1/products` — sample consumer-facing route gated by an `sck_`
+  key, demonstrating the affiliate-model boundary (never proxies to
+  Rainforest, never returns raw Amazon data or the Rainforest credential).
+
+**Key format:** `sck_live_<random>` / `sck_test_<random>` (24 random bytes,
+base64url-encoded), matching the Rainforest/Stripe-style prefixed-token
+convention.
+
+**Hashing:** SHA-256 hex digest of the full plaintext key, stored in
+`api_keys.key_hash`; a non-secret `key_prefix` (prefix + 8 chars) is stored
+alongside for O(1) candidate lookup before hash comparison. Account
+passwords use bcrypt (bcryptjs), which is the correct choice for low-entropy
+user-chosen secrets — the opposite tradeoff from API keys.
+
+**Follow-up items intentionally left out of scope:** billing integration,
+admin dashboard, Redis-backed distributed rate limiting, account email
+verification/password reset, automatic key expiration. See list above.
