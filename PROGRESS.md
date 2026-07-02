@@ -1,0 +1,71 @@
+# SafeCartKids API Key Infrastructure — Progress Log
+
+## Architecture note (read this first)
+
+There are **two separate credential systems** in play. Do not conflate them:
+
+1. **Rainforest API key** — SafeCartKids' own credential for pulling Amazon
+   product data from Traject Data's Rainforest API. Lives server-side only,
+   used by SafeCartKids' backend when it calls Rainforest. Not part of this
+   project's scope and not touched by any code here.
+2. **SafeCartKids `sck_*` API keys** (this project) — keys SafeCartKids issues
+   to *its own* customers/developer accounts so they can call SafeCartKids'
+   filtered product API. These never touch Amazon/Rainforest directly and
+   are compatible with the affiliate-model approach (callers get SafeCartKids'
+   filtered/affiliate-linked product data, never raw inventory access).
+
+## Checklist
+
+- [x] Repo scaffold — Node.js + Express + PostgreSQL (2026-07-02). Repo was
+      completely empty (no commits, no package.json) at session start, so
+      this stack was chosen per the task's default-if-uninitialized instruction.
+- [x] DB migrations for `accounts`, `api_keys`, `api_key_usage_daily`, applied
+      to a live local Postgres instance (2026-07-02). Postgres 16 was
+      installed but not running in the container; started via
+      `service postgresql start`. Created a dev role/db
+      (`safecartkids`/`safecartkids`) — credentials are in `.env` (gitignored)
+      and mirrored in `.env.example` with a placeholder-safe example password.
+- [ ] Key generation + hashing module
+- [ ] Rate-limit config per tier (free/developer/production) — tier table
+      committed in `src/config/tiers.js` (2026-07-02); enforcement middleware
+      still pending.
+- [ ] Endpoints: create / revoke / rotate / list keys
+- [ ] Usage tracking middleware (last_used_at, request_count, daily rollups)
+- [ ] Tests for key lifecycle
+- [ ] Final summary + follow-up items
+
+## Key decisions / assumptions (do not re-litigate)
+
+- **Stack**: Node.js + Express + PostgreSQL (`pg` driver), migrations via
+  `node-pg-migrate` (SQL/JS migration files committed under `migrations/`,
+  applied with `npm run migrate:up`).
+- **Key format**: `sck_live_<random>` / `sck_test_<random>`, mirroring
+  Rainforest/Stripe-style prefixed tokens. Environment recorded in a DB
+  column, not just inferred from the prefix.
+- **Hashing**: SHA-256 of the full plaintext key (hex digest), not bcrypt.
+  API keys are high-entropy random tokens (not low-entropy user passwords),
+  so a fast deterministic hash is the correct choice (this is what
+  Stripe/GitHub do for API tokens) — it allows O(1) lookup by hash and
+  avoids the intentional slowness of bcrypt, which is unnecessary here and
+  would add latency to every authenticated request.
+- **Lookup**: a non-secret `key_prefix` (prefix + first several random chars)
+  is stored in plaintext alongside the hash, both unique-indexed, so incoming
+  keys can be found without a full-table hash comparison scan.
+- **Account auth**: minimal email/password (bcrypt-hashed) + JWT session,
+  since API keys must belong to *some* authenticated account and no existing
+  auth system was found in the (empty) repo. This is intentionally minimal —
+  not a full user-management system.
+- **Rate limiting**: in-memory sliding/fixed-window counters keyed by API key
+  id, using per-tier limits from `src/config/tiers.js`. Documented follow-up:
+  swap for Redis-backed counters before running multiple app instances.
+- **Rotation**: rotating a key revokes the old row (status=revoked) and
+  inserts a new row with `rotated_from_id` pointing at the old key, rather
+  than mutating the key in place — preserves an audit trail.
+
+## Follow-ups intentionally out of scope
+
+- Billing integration (usage data is tracked, not yet connected to invoicing)
+- Admin dashboard / UI for account or key management
+- Distributed (Redis-backed) rate limiting for multi-instance deployments
+- Email verification / password reset flows for accounts
+- Automatic key expiration policies
